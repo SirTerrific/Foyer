@@ -236,6 +236,11 @@ public class MainActivity extends FlutterActivity {
                     int brightness = call.argument("brightness");
                     result.success(setSystemBrightness(brightness));
                 }
+                case "readSystemBrightness" -> result.success(readSystemBrightness());
+                case "restoreSystemBrightness" -> {
+                    java.util.Map<String, Object> values = call.argument("values");
+                    result.success(restoreSystemBrightness(values));
+                }
                 case "openWifiSettings" -> result.success(openWifiSettings());
                 case "getMediaStoreImages" -> result.success(getMediaStoreImages());
                 case "getMediaStoreVideos" -> result.success(getMediaStoreVideos());
@@ -798,6 +803,46 @@ public class MainActivity extends FlutterActivity {
             }
         }
         return false;
+    }
+
+    /** Every system setting that {@link #setSystemBrightness} writes. */
+    private static final String[] BRIGHTNESS_KEYS = {
+            Settings.System.SCREEN_BRIGHTNESS_MODE,
+            Settings.System.SCREEN_BRIGHTNESS,
+            "backlight",
+            "backlight_level",
+    };
+
+    /** Current value of each brightness setting that exists on this device, so it can be put back later. */
+    private java.util.Map<String, Integer> readSystemBrightness() {
+        java.util.Map<String, Integer> values = new java.util.HashMap<>();
+        android.content.ContentResolver resolver = getContentResolver();
+        for (String key : BRIGHTNESS_KEYS) {
+            try {
+                values.put(key, Settings.System.getInt(resolver, key));
+            } catch (Settings.SettingNotFoundException e) {
+                // This device has no such key: nothing to restore for it.
+            }
+        }
+        return values;
+    }
+
+    private boolean restoreSystemBrightness(java.util.Map<String, Object> values) {
+        if (values == null || !checkWriteSettingsPermission()) {
+            return false;
+        }
+        android.content.ContentResolver resolver = getContentResolver();
+        for (String key : BRIGHTNESS_KEYS) {
+            Object value = values.get(key);
+            if (value instanceof Number) {
+                try {
+                    Settings.System.putInt(resolver, key, ((Number) value).intValue());
+                } catch (Exception e) {
+                    // Vendor keys may refuse writes; the standard ones are what matters.
+                }
+            }
+        }
+        return true;
     }
 
     private boolean openWifiSettings() {

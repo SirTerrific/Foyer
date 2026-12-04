@@ -30,6 +30,18 @@ import 'package:flauncher/providers/unsplash_slideshow.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:path_provider/path_provider.dart';
 
+/// True when there is no cached image, it was deleted since start-up (cache
+/// pruned or cleared), or it is older than [interval]. Never throws.
+@visibleForTesting
+bool isWallpaperDueForChange(File? file, Duration interval, {DateTime? now}) {
+  if (file == null) return true;
+  try {
+    return (now ?? DateTime.now()).difference(file.lastModifiedSync()) >= interval;
+  } on FileSystemException {
+    return true;
+  }
+}
+
 class WallpaperService extends ChangeNotifier {
   final SettingsService _settingsService;
   final FLauncherChannel _channel = FLauncherChannel();
@@ -116,11 +128,14 @@ class WallpaperService extends ChangeNotifier {
   (bool, int) get _slideshowConfig =>
       (_settingsService.unsplashSlideshowEnabled, _settingsService.unsplashIntervalMinutes);
 
-  (bool, int, List<String>, String) _lastRedditConfig = (false, 0, [], '');
-  (bool, int, List<String>, String) get _redditConfig => (
+  // Subreddits are joined into one String: a record compares a List by
+  // identity, and getStringList returns a new List on every call, so the
+  // config would always look "changed".
+  (bool, int, String, String) _lastRedditConfig = (false, 0, '', '');
+  (bool, int, String, String) get _redditConfig => (
     _settingsService.redditWallpaperEnabled,
     _settingsService.redditIntervalMinutes,
-    _settingsService.redditSubreddits,
+    _settingsService.redditSubreddits.join(','),
     _settingsService.redditSort,
   );
 
@@ -261,7 +276,7 @@ class WallpaperService extends ChangeNotifier {
     _slideshowTimer = Timer.periodic(interval, (_) => _advanceSlideshow());
     final file = _slideshowFile;
     // Reuse the cached image after a reboot unless it is already due for a change.
-    if (file == null || DateTime.now().difference(file.lastModifiedSync()) >= interval) {
+    if (isWallpaperDueForChange(file, interval)) {
       _advanceSlideshow();
     }
   }
@@ -290,7 +305,7 @@ class WallpaperService extends ChangeNotifier {
     final interval = Duration(minutes: _settingsService.redditIntervalMinutes);
     _redditTimer = Timer.periodic(interval, (_) => advanceRedditWallpaper());
     final file = _redditFile;
-    if (file == null || DateTime.now().difference(file.lastModifiedSync()) >= interval) {
+    if (isWallpaperDueForChange(file, interval)) {
       advanceRedditWallpaper();
     }
   }
@@ -446,7 +461,36 @@ class WallpaperService extends ChangeNotifier {
     await _saveVideo(sourceFile, _wallpaperNightVideoFile);
   }
 
+  /// Copies [sourceFile] next to [targetFile] under a `.tmp` name. The current
+  /// wallpaper is only touched once the whole copy succeeded (see [_commitTemp]).
+  Future<File> _copyToTemp(File sourceFile, File targetFile) async {
+    final tempFile = File('${targetFile.path}.tmp');
+    try {
+      await sourceFile.openRead().cast<List<int>>().pipe(tempFile.openWrite());
+      return tempFile;
+    } catch (_) {
+      if (await tempFile.exists()) await tempFile.delete();
+      rethrow;
+    }
+  }
+
+  Future<File> _writeBytesToTemp(Uint8List bytes, File targetFile) async {
+    final tempFile = File('${targetFile.path}.tmp');
+    try {
+      await tempFile.writeAsBytes(bytes, flush: true);
+      return tempFile;
+    } catch (_) {
+      if (await tempFile.exists()) await tempFile.delete();
+      rethrow;
+    }
+  }
+
+  Future<void> _commitTemp(File tempFile, File targetFile) async {
+    await tempFile.rename(targetFile.path);
+  }
+
   Future<void> _saveImage(File sourceFile, File targetFile) async {
+    final tempFile = await _copyToTemp(sourceFile, targetFile);
     if (_settingsService.redditWallpaperEnabled) {
       await _settingsService.setRedditWallpaperEnabled(false);
     }
@@ -457,10 +501,7 @@ class WallpaperService extends ChangeNotifier {
       await _settingsService.setBingWallpaperEnabled(false);
     }
     await _replacePairedVideo(targetFile);
-
-    final readStream = sourceFile.openRead();
-    final writeStream = targetFile.openWrite();
-    await readStream.cast<List<int>>().pipe(writeStream);
+    await _commitTemp(tempFile, targetFile);
 
     await _refreshImageWallpaper(targetFile);
   }
@@ -470,6 +511,7 @@ class WallpaperService extends ChangeNotifier {
       throw StateError('Unable to read the selected image');
     }
 
+    final tempFile = await _writeBytesToTemp(imageBytes, targetFile);
     if (_settingsService.redditWallpaperEnabled) {
       await _settingsService.setRedditWallpaperEnabled(false);
     }
@@ -481,7 +523,7 @@ class WallpaperService extends ChangeNotifier {
     }
 
     await _replacePairedVideo(targetFile);
-    await targetFile.writeAsBytes(imageBytes, flush: true);
+    await _commitTemp(tempFile, targetFile);
 
     await _refreshImageWallpaper(targetFile);
   }
@@ -503,6 +545,7 @@ class WallpaperService extends ChangeNotifier {
   }
 
   Future<void> _saveVideo(File sourceFile, File targetVideoFile) async {
+    final tempFile = await _copyToTemp(sourceFile, targetVideoFile);
     final pairedImage = _pairedImageForVideo(targetVideoFile);
     if (pairedImage != null && await pairedImage.exists()) {
       await pairedImage.delete();
@@ -518,9 +561,7 @@ class WallpaperService extends ChangeNotifier {
       await _settingsService.setBingWallpaperEnabled(false);
     }
 
-    final readStream = sourceFile.openRead();
-    final writeStream = targetVideoFile.openWrite();
-    await readStream.cast<List<int>>().pipe(writeStream);
+    await _commitTemp(tempFile, targetVideoFile);
 
     _updateWallpaper(force: true);
   }

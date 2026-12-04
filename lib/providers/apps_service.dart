@@ -98,7 +98,7 @@ class AppsService extends ChangeNotifier
       await _initDefaultCategories();
     }
 
-    _fLauncherChannel.addAppsChangedListener((event) async {
+    Future<void> onAppsChanged(Map<dynamic, dynamic> event) async {
       String? changedPackageName;
       if (event.containsKey('packageName')) {
         changedPackageName = event['packageName'];
@@ -188,7 +188,7 @@ class AppsService extends ChangeNotifier
             for (int categoryId in application.categoryOrders.keys) {
               if (_categoriesById.containsKey(categoryId)) {
                 Category category = _categoriesById[categoryId]!;
-                category.applications.remove(application);
+                category.applications.removeWhere((a) => a.packageName == packageName);
               }
             }
           }
@@ -196,6 +196,16 @@ class AppsService extends ChangeNotifier
       }
 
       notifyListeners();
+    }
+
+    // Package events are handled one after the other: a PACKAGE_CHANGED that
+    // arrives while a PACKAGE_ADDED is still awaiting the database must not
+    // interleave with it.
+    Future<void> eventQueue = Future.value();
+    _fLauncherChannel.addAppsChangedListener((event) {
+      eventQueue = eventQueue.then((_) => onAppsChanged(event)).catchError((Object error, StackTrace stack) {
+        debugPrint('Apps event ${event["action"]} failed: $error\n$stack');
+      });
     });
 
     _initialized = true;
@@ -323,15 +333,18 @@ class AppsService extends ChangeNotifier
         }
       }
 
-      if (appsCategories.isNotEmpty && !application.hidden) {
+      if (appsCategories.isNotEmpty) {
         Iterable<AppCategory> currentApplicationCategories = appsCategories
             .where((appCategory) => appCategory.appPackageName == application.packageName);
 
         for (AppCategory appCategory in currentApplicationCategories) {
           if (_categoriesById.containsKey(appCategory.categoryId)) {
             Category category = _categoriesById[appCategory.categoryId]!;
+            // Hidden apps keep their orders so showApplication can restore them.
             application.categoryOrders[category.id] = appCategory.order;
-            category.applications.add(application);
+            if (!application.hidden) {
+              category.applications.add(application);
+            }
           }
         }
       }
@@ -367,15 +380,9 @@ class AppsService extends ChangeNotifier
   /// Finds the appropriate category for a newly installed app.
   /// Returns "All Apps" category, or falls back to first non-Favorites category.
   Category? _findTargetCategoryForNewApp() {
-    return _categoriesById.values.firstWhere(
-      (c) => c.name.toLowerCase() == "all apps",
-      orElse: () {
-        return _categoriesById.values.firstWhere(
-          (c) => c.name.toLowerCase() != 'favorites',
-          orElse: () => _categoriesById.values.first,
-        );
-      },
-    );
+    return _getAppsCategory() ??
+        _categoriesById.values.firstWhereOrNull((c) => c.name != 'Favorites') ??
+        _categoriesById.values.firstOrNull;
   }
 
   Future<Uint8List> getAppBanner(String packageName) async {
@@ -494,9 +501,9 @@ class AppsService extends ChangeNotifier
       Category categoryFound = _categoriesById[category.id]!;
       app.categoryOrders[categoryFound.id] = index;
       categoryFound.applications.add(app);
+      sortCategory(categoryFound);
 
       if (shouldNotifyListeners) {
-        sortCategory(categoryFound);
         notifyListeners();
       }
     }
@@ -730,23 +737,21 @@ class AppsService extends ChangeNotifier
     int rowHeight = Category.RowHeight,
     bool shouldNotifyListeners = true
   }) async {
-    List<CategoriesCompanion> orderedCategories = [];
-    int categoryOrder = 1, newCategoryId = -1;
-    for (Category category in _categoriesById.values) {
-      orderedCategories.add(CategoriesCompanion(id: Value(category.id), order: Value(categoryOrder++)));
-    }
+    // The new section goes first, in memory and in the database, so both
+    // agree after a restart. Existing categories AND spacers are renumbered
+    // from the in-memory section order.
+    final int newCategoryId = await _database.transaction(() async {
+      final int id = await _database.insertCategory(CategoriesCompanion.insert(
+        name: categoryName,
+        order: 0,
+        sort: Value(sort),
+        type: Value(type),
+        columnsCount: Value(columnsCount),
+        rowHeight: Value(rowHeight),
+      ));
 
-    try {
-      newCategoryId = await _database.transaction(() async {
-        int newCategoryId = await _database.insertCategory(CategoriesCompanion.insert(name: categoryName, order: 0));
-        await _database.updateCategories(orderedCategories);
-
-        return newCategoryId;
-      });
-
-      Map<int, Category> newCategories = Map();
-      Category newCategory = Category(
-          id: newCategoryId,
+      final Category newCategory = Category(
+          id: id,
           name: categoryName,
           sort: sort,
           type: type,
@@ -754,23 +759,24 @@ class AppsService extends ChangeNotifier
           rowHeight: rowHeight,
           order: 0
       );
-      newCategories[newCategoryId] = newCategory;
-
-      categoryOrder = 1;
-      for (Category category in _categoriesById.values) {
-        newCategories[category.id] = category;
-        category.order = categoryOrder++;
+      final previousCategories = _categoriesById;
+      _categoriesById = {id: newCategory, ..._categoriesById};
+      _launcherSections.insert(0, newCategory);
+      try {
+        await persistSectionsOrder();
+      } catch (_) {
+        // Keep memory in line with the rolled back database.
+        _categoriesById = previousCategories;
+        _launcherSections.remove(newCategory);
+        rethrow;
       }
 
-      _categoriesById = newCategories;
-      _launcherSections.add(newCategory);
+      return id;
+    });
 
-      if (shouldNotifyListeners) {
-        notifyListeners();
-      }
-
+    if (shouldNotifyListeners) {
+      notifyListeners();
     }
-    catch (ex) { }
 
     return newCategoryId;
   }
@@ -939,10 +945,12 @@ class AppsService extends ChangeNotifier
       App applicationFound = _applications[application.packageName]!;
       applicationFound.hidden = false;
 
-      for (int categoryId in application.categoryOrders.keys) {
+      for (int categoryId in applicationFound.categoryOrders.keys) {
         if (_categoriesById.containsKey(categoryId)) {
           Category category = _categoriesById[categoryId]!;
-          category.applications.add(application);
+          if (!category.applications.any((a) => a.packageName == applicationFound.packageName)) {
+            category.applications.add(applicationFound);
+          }
           sortCategory(category);
         }
       }

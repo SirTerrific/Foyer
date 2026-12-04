@@ -833,6 +833,7 @@ class _HeroBackdropBaker extends ChangeNotifier {
   Future<void> _bake() async {
     if (_baking) return;
     _baking = true;
+    Object? attempting;
     try {
       while (_requestedBytes != null &&
           (_current == null ||
@@ -840,6 +841,7 @@ class _HeroBackdropBaker extends ChangeNotifier {
               _requestedSize != _currentSize ||
               _requestedDpr != _currentDpr)) {
         final bytes = _requestedBytes!;
+        attempting = bytes;
         final size = _requestedSize;
         final dpr = _requestedDpr;
 
@@ -931,6 +933,20 @@ class _HeroBackdropBaker extends ChangeNotifier {
         }
 
         notifyListeners();
+      }
+    } catch (error) {
+      // Bytes that are not a decodable image (e.g. an HTML error page): drop
+      // them and the previous backdrop instead of leaving an unhandled error
+      // and a stale image on screen.
+      debugPrint('Hero backdrop could not be decoded: $error');
+      if (identical(_requestedBytes, attempting)) {
+        _requestedBytes = null;
+        final stale = _current;
+        if (stale != null) {
+          _scheduleDispose(stale);
+          _current = null;
+          notifyListeners();
+        }
       }
     } finally {
       _baking = false;

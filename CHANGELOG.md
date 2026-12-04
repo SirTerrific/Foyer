@@ -1,5 +1,11 @@
 # Foyer — changements vs Arc Launcher
 
+### Correctifs 1.2.7 (audit)
+- **Catégories** : le tri, le type, les colonnes et la hauteur choisis à la création d'une catégorie sont gardés après un redémarrage, ainsi que son ordre. Plus de plantage à l'installation d'une app quand aucune catégorie n'existe. Une app masquée puis réaffichée après un redémarrage revient dans sa catégorie. Une app installée est triée tout de suite. Les événements d'installation/désinstallation sont traités dans l'ordre.
+- **Fonds d'écran** : une copie ratée (disque plein, fichier illisible) n'efface plus le fond actuel. Le fond Reddit n'est plus relancé à chaque changement de réglage sans rapport. Plus d'erreur si l'image en cache a été supprimée.
+- **Luminosité programmée** : elle ne réécrit plus la luminosité chaque minute (un réglage à la télécommande est respecté jusqu'à la plage suivante), s'applique dès le démarrage, et la luminosité d'origine est rétablie quand on la désactive.
+- **Watch Next** : les affiches en échec sont retentées, une page d'erreur n'est plus prise pour une image, et une image illisible ne laisse plus l'ancien fond affiché.
+
 ### Correctifs 1.2.6 (contrôle parental)
 - **Code redemandé au hasard** : Android tue parfois Foyer pour libérer de la mémoire, et le déverrouillage de l'app protégée était perdu. Il est maintenant gardé sur disque, jusqu'à l'arrivée d'une autre app, d'un écran d'accueil, la mise en veille de l'écran ou un redémarrage.
 - **Code perdu au démarrage à froid** : le code tapé juste après un lancement pouvait être ignoré, le focus partant sur la grille d'accueil. Corrigé aussi dans l'assistant de première configuration.

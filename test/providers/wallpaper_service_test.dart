@@ -65,6 +65,34 @@ MockSettingsService _createSettingsService({
 }
 
 void main() {
+  group('isWallpaperDueForChange', () {
+    const interval = Duration(minutes: 10);
+    late Directory dir;
+    setUp(() => dir = Directory.systemTemp.createTempSync('due_'));
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    test('no cached image: due', () {
+      expect(isWallpaperDueForChange(null, interval), isTrue);
+    });
+
+    test('cached image deleted since start-up: due, no exception', () {
+      final file = File('${dir.path}/gone.jpg')..writeAsBytesSync([1]);
+      file.deleteSync();
+      expect(isWallpaperDueForChange(file, interval), isTrue);
+    });
+
+    test('recent image: not due', () {
+      final file = File('${dir.path}/img.jpg')..writeAsBytesSync([1]);
+      expect(isWallpaperDueForChange(file, interval), isFalse);
+    });
+
+    test('image older than the interval: due', () {
+      final file = File('${dir.path}/img.jpg')..writeAsBytesSync([1]);
+      final later = file.lastModifiedSync().add(interval);
+      expect(isWallpaperDueForChange(file, interval, now: later), isTrue);
+    });
+  });
+
   late final _MockPathProviderPlatform pathProviderPlatform;
   setUpAll(() {
     pathProviderPlatform = _MockPathProviderPlatform();

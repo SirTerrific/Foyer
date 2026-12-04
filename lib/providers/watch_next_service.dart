@@ -115,8 +115,12 @@ class WatchNextService extends ChangeNotifier {
     _applyFilterAndNotify();
   }
 
+  bool _disposed = false;
+
   void _init() async {
     await refreshPermissionAndItems();
+    // The service may have been disposed while the first refresh was running.
+    if (_disposed) return;
     _refreshTimer = Timer.periodic(const Duration(minutes: 5), (_) {
       refreshPermissionAndItems();
     });
@@ -124,6 +128,7 @@ class WatchNextService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _settingsService?.removeListener(_onSettingsChanged);
     _refreshTimer?.cancel();
     _posterNotifyDebounce?.cancel();
@@ -178,6 +183,8 @@ class WatchNextService extends ChangeNotifier {
       }
     }
 
+    // Posters that failed earlier (e.g. no network at boot) get another chance.
+    _failedPosters.clear();
     _isLoading = true;
     notifyListeners();
 
@@ -298,7 +305,9 @@ class WatchNextService extends ChangeNotifier {
       } else {
         final uriObj = Uri.parse(uri);
         final response = await http.get(uriObj).timeout(const Duration(seconds: 10));
-        if (response.statusCode == 200) {
+        // An HTML error page with status 200 must not be cached as an image.
+        final contentType = response.headers['content-type'] ?? '';
+        if (response.statusCode == 200 && contentType.toLowerCase().startsWith('image/')) {
           imageBytes = response.bodyBytes;
         }
       }
@@ -493,9 +502,17 @@ class WatchNextService extends ChangeNotifier {
     canvas.drawRect(const Rect.fromLTWH(0.5, 0.5, width - 1, height - 1), borderPaint);
 
     final picture = recorder.endRecording();
-    final image = await picture.toImage(width.toInt(), height.toInt());
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    return byteData?.buffer.asUint8List();
+    try {
+      final image = await picture.toImage(width.toInt(), height.toInt());
+      try {
+        final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+        return byteData?.buffer.asUint8List();
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      picture.dispose();
+    }
   }
 
   void _schedulePosterCacheNotification() {

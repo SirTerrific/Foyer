@@ -263,10 +263,44 @@ void main() {
       [CategoryWithApps(existingCategory, [])],
     );
 
-    await appsService.addCategory("New Category");
+    when(database.insertCategory(any)).thenAnswer((_) => Future.value(7));
 
-    verify(database.insertCategory(CategoriesCompanion.insert(name: "New Category", order: 0)));
-    verify(database.updateCategories([CategoriesCompanion(id: Value(existingCategory.id), order: Value(1))]));
+    await appsService.addCategory("New Category",
+        sort: CategorySort.alphabetical, type: CategoryType.grid, columnsCount: 4, rowHeight: 90);
+
+    // The chosen settings are written to the database, not only kept in memory.
+    verify(database.insertCategory(CategoriesCompanion.insert(
+      name: "New Category",
+      order: 0,
+      sort: Value(CategorySort.alphabetical),
+      type: Value(CategoryType.grid),
+      columnsCount: Value(4),
+      rowHeight: Value(90),
+    )));
+    // New category first (stubbed insert returns id 7), existing one second.
+    verify(database.updateCategories([
+      CategoriesCompanion(id: Value(7), order: Value(0)),
+      CategoriesCompanion(id: Value(existingCategory.id), order: Value(1)),
+    ]));
+    expect(appsService.launcherSections.first.id, 7);
+    expect(appsService.launcherSections.last.id, existingCategory.id);
+  });
+
+  test("addCategory leaves memory unchanged when the database fails", () async {
+    final channel = MockFLauncherChannel();
+    final database = MockFLauncherDatabase();
+    final existingCategory = fakeCategory(name: "Existing Category", order: 0);
+    final appsService = await _buildInitialisedAppsService(
+      channel,
+      database,
+      [CategoryWithApps(existingCategory, [])],
+    );
+    when(database.insertCategory(any)).thenAnswer((_) => Future.error(StateError("disk full")));
+
+    await expectLater(appsService.addCategory("New Category"), throwsStateError);
+
+    expect(appsService.launcherSections.length, 1);
+    expect(appsService.categories.length, 1);
   });
 
   test("renameCategory renames category", () async {
@@ -390,7 +424,76 @@ void main() {
 
     verify(database.updateCategory(category.id, CategoriesCompanion(rowHeight: Value(120))));
   });
+
+  test("an app hidden before a restart comes back when shown again", () async {
+    final channel = MockFLauncherChannel();
+    final database = MockFLauncherDatabase();
+    final category = fakeCategory(name: "Category", id: 3, applications: <App>[]);
+    final hiddenApp = fakeApp(packageName: "app.1", hidden: true);
+    when(channel.getApplications())
+        .thenAnswer((_) => Future.value([{'packageName': 'app.1', 'name': 'App 1'}]));
+    when(database.getApplications()).thenAnswer((_) => Future.value([hiddenApp]));
+    when(database.getCategories()).thenAnswer((_) => Future.value([category]));
+    when(database.getAppsCategories())
+        .thenAnswer((_) => Future.value([AppCategory(categoryId: 3, appPackageName: "app.1", order: 0)]));
+    when(database.getLauncherSpacers()).thenAnswer((_) => Future.value([]));
+    when(database.transaction(any)).thenAnswer((realInvocation) => realInvocation.positionalArguments[0]());
+    when(database.wasCreated).thenReturn(false);
+    final appsService = AppsService(channel, database);
+    await untilCalled(channel.addAppsChangedListener(any));
+    expect(appsService.categories.single.applications, isEmpty);
+
+    await appsService.showApplication(hiddenApp);
+
+    expect(appsService.categories.single.applications.map((a) => a.packageName), ["app.1"]);
+  });
+
+  test("installing an app when no category exists does not crash and keeps the app", () async {
+    final channel = MockFLauncherChannel();
+    final database = MockFLauncherDatabase();
+    final appsService = await _buildInitialisedAppsService(channel, database, []);
+
+    _appsListener({
+      'action': 'PACKAGE_ADDED',
+      'packageName': 'new.app',
+      'activityInfo': {'packageName': 'new.app', 'name': 'New App', 'version': '1.0.0', 'sideloaded': false},
+    });
+    await pumpEventQueue();
+
+    expect(appsService.applications.map((a) => a.packageName), ['new.app']);
+    expect(appsService.categories, isEmpty);
+  });
+
+  test("package events are handled one after the other", () async {
+    final channel = MockFLauncherChannel();
+    final database = MockFLauncherDatabase();
+    final category = fakeCategory(name: "All Apps", id: 3);
+    final app = fakeApp(packageName: "app.1", name: "App 1", version: "1.0.0");
+    final appsService = await _buildInitialisedAppsService(
+      channel,
+      database,
+      [CategoryWithApps(category, [])],
+      [app],
+    );
+    final removed = <String>[];
+    when(database.deleteApps(any)).thenAnswer((invocation) async {
+      removed.addAll(invocation.positionalArguments[0] as List<String>);
+    });
+    when(database.nextAppCategoryOrder(any)).thenAnswer((_) => Future.value(0));
+
+    final info = {'packageName': 'app.1', 'name': 'App 1', 'version': '2.0.0', 'sideloaded': false};
+    _appsListener({'action': 'PACKAGE_CHANGED', 'packageName': 'app.1', 'activityInfo': info});
+    _appsListener({'action': 'PACKAGE_REMOVED', 'packageName': 'app.1'});
+    await pumpEventQueue();
+
+    expect(removed, ['app.1']);
+    expect(appsService.applications, isEmpty);
+    expect(appsService.categories.single.applications, isEmpty);
+  });
 }
+
+/// Apps-changed listener registered by the AppsService built by [_buildInitialisedAppsService].
+late void Function(Map<String, dynamic>) _appsListener;
 
 Future<AppsService> _buildInitialisedAppsService(
   MockFLauncherChannel channel,
@@ -408,6 +511,7 @@ Future<AppsService> _buildInitialisedAppsService(
   when(database.wasCreated).thenReturn(false);
   final appsService = AppsService(channel, database);
   await untilCalled(channel.addAppsChangedListener(any));
+  _appsListener = verify(channel.addAppsChangedListener(captureAny)).captured.single;
   clearInteractions(channel);
   clearInteractions(database);
   return appsService;

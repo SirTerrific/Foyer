@@ -17,6 +17,7 @@
  */
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -30,6 +31,7 @@ const _brightnessDay = "brightness_day";             // 9am - 3pm
 const _brightnessAfternoon = "brightness_afternoon"; // 3pm - 6pm
 const _brightnessEvening = "brightness_evening";     // 6pm - 10pm
 const _brightnessNight = "brightness_night";         // 10pm - 6am
+const _brightnessOriginalSystem = "brightness_original_system"; // JSON: settings to restore when disabled
 
 /// Time slot definitions
 enum TimeSlot {
@@ -80,11 +82,17 @@ class BrightnessService extends ChangeNotifier {
   bool _hasPermission = true;
   bool get hasPermission => _hasPermission;
 
+  /// Slot whose brightness was last written. The scheduler only writes again
+  /// when the slot changes, so a brightness the user sets by hand lasts until then.
+  TimeSlot? _appliedSlot;
+
   BrightnessService(this._sharedPreferences) {
     checkPermission();
-    // Start the scheduler if enabled
+    // Start the scheduler if enabled, and apply the current slot right away
+    // instead of waiting for the first tick.
     if (isEnabled) {
       _startScheduler();
+      applyCurrentSlotBrightness();
     }
   }
 
@@ -148,7 +156,9 @@ class BrightnessService extends ChangeNotifier {
     
     // Apply immediately if this is the current slot and scheduler is enabled
     if (isEnabled && getCurrentTimeSlot() == slot) {
+      await _rememberOriginalSystemBrightness();
       await _applyBrightness(brightness);
+      _appliedSlot = slot;
     }
   }
 
@@ -161,7 +171,8 @@ class BrightnessService extends ChangeNotifier {
       await applyCurrentSlotBrightness();
     } else {
       _stopScheduler();
-      // Reset to system brightness
+      // Put back the system brightness the TV had before the scheduler touched it.
+      await _restoreOriginalSystemBrightness();
       try {
         await ScreenBrightness().resetScreenBrightness();
       } catch (e) {
@@ -194,7 +205,36 @@ class BrightnessService extends ChangeNotifier {
     
     final currentSlot = getCurrentTimeSlot();
     final brightness = getBrightnessForSlot(currentSlot);
+    await _rememberOriginalSystemBrightness();
     await _applyBrightness(brightness);
+    _appliedSlot = currentSlot;
+  }
+
+  /// Saves the system brightness settings once, before the first write, so
+  /// turning the scheduler off can restore them.
+  Future<void> _rememberOriginalSystemBrightness() async {
+    if (_sharedPreferences.containsKey(_brightnessOriginalSystem)) return;
+    try {
+      final Map? values = await _platform.invokeMethod('readSystemBrightness');
+      if (values != null && values.isNotEmpty) {
+        await _sharedPreferences.setString(_brightnessOriginalSystem, jsonEncode(values));
+      }
+    } catch (e) {
+      debugPrint('Error reading system brightness: $e');
+    }
+  }
+
+  Future<void> _restoreOriginalSystemBrightness() async {
+    final String? saved = _sharedPreferences.getString(_brightnessOriginalSystem);
+    if (saved == null) return;
+    try {
+      final bool restored = await _platform.invokeMethod('restoreSystemBrightness', {'values': jsonDecode(saved)});
+      if (restored) {
+        await _sharedPreferences.remove(_brightnessOriginalSystem);
+      }
+    } catch (e) {
+      debugPrint('Error restoring system brightness: $e');
+    }
   }
 
   Future<void> _applyBrightness(int brightnessPct) async {
@@ -217,13 +257,18 @@ class BrightnessService extends ChangeNotifier {
     _stopScheduler();
     // Check every minute
     _timer = Timer.periodic(const Duration(minutes: 1), (_) {
-      applyCurrentSlotBrightness();
+      // Only when the slot changed: otherwise a brightness the user set with
+      // the remote would be undone within a minute.
+      if (getCurrentTimeSlot() != _appliedSlot) {
+        applyCurrentSlotBrightness();
+      }
     });
   }
 
   void _stopScheduler() {
     _timer?.cancel();
     _timer = null;
+    _appliedSlot = null;
   }
 
   Future<double> getCurrentBrightness() async {

@@ -274,12 +274,7 @@ class RedditSlideshow {
   static const String browserUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-  final Map<String, List<RedditWallpaper>> _pool = {};
-
   RedditSlideshow(this.cacheDir, {http.Client? client}) : _client = client ?? http.Client();
-
-  /// Clears the in-memory pool of fetched wallpaper candidates.
-  void clearPool() => _pool.clear();
 
   /// Obtains an application-only access token if a client ID is provided.
   Future<String?> getAccessToken(String clientId, {String? clientSecret}) async {
