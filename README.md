@@ -10,7 +10,7 @@
 [![Dart](https://img.shields.io/badge/Dart-%3E%3D3.11-0175C2?style=flat-square&logo=dart&logoColor=white)](https://dart.dev)
 [![Android TV](https://img.shields.io/badge/Android%20TV-API%2024%2B-3DDC84?style=flat-square&logo=androidtv&logoColor=white)](https://www.android.com/tv/)
 [![Languages](https://img.shields.io/badge/languages-6-F59E0B?style=flat-square)](lib/l10n)
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-menelikIII-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/menelikIII)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Soutenir-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/sirterrific)
 
 <picture>
   <img alt="Foyer Preview" src="docs/images/home.webp">
